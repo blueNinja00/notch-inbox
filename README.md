@@ -144,6 +144,15 @@ It can also see and change your **assignments and marks** ("I got 17 out of 20 o
 - **How many.** The newest 30 chats are kept, and the newest 200 messages of each. The assistant is sent the last 20 turns of the chat you're in, not the others. **Settings → Assistant → Delete All Chats…** clears the lot.
 - An answer that was still being written when the app quit is dropped; your question stays.
 
+### Giving it files
+
+The assistant can read files you give it with a question: "summarise this PDF", "what's wrong in this screenshot?", "check my essay against the rubric".
+
+- **Three ways:** drop files anywhere on the chat; click the **paperclip** by the box you type in to choose files (or take one from the shelf); or copy files in Finder, or a picture (a screenshot copied to the clipboard), and click **Use Copied**. They wait above the box until you send, and the × takes one off. You can send files without typing anything, and it says what they are.
+- **What it reads:** text and code files, CSV and JSON, PDFs, Word, RTF and OpenDocument files (as macOS reads them), and pictures (PNG, JPEG, HEIC, GIF and more). Up to six files a question, four of them pictures. A long file goes as its first 60,000 characters, and says so. A PDF that's only a scan has no text to read: attach a screenshot of it instead. Pages, Keynote, Numbers and Excel files say how to export them into something it reads.
+- **Pictures:** made no bigger than Claude looks at (1,568 pixels across) before they're sent. With Qwen, only a Qwen that can see pictures (such as `qwen3-vl`) can read them; another says so. With Claude Code, a picture needs a recent Claude Code (in Terminal: `claude update`).
+- **Where it goes:** a file is only read when you give it, on this Mac. It goes with your question to Anthropic with Claude, and nowhere with Qwen. A file's text stays in the chat, so you can ask more about it; a picture goes with its own question only, and the chat keeps just its name.
+
 ### Typing into your documents
 
 The assistant can put its answer straight into what you're writing, and work on what you've written.
@@ -358,6 +367,7 @@ open "build/Notch Inbox.app"
 | `ClipboardHistory.swift`, `ClipboardWatcher.swift` | The last things you copied, in memory only |
 | `Shelf.swift`, `Views/ExtrasView.swift`, `Views/FileDrag.swift` | The shelf for parked files; the extras row and panel; dragging files out the way Finder does |
 | `Assistant.swift`, `AssistantEngines.swift`, `AssistantPrompt.swift`, `ClaudeCode.swift` | The assistant: Claude through Claude Code or the API, or Qwen through Ollama |
+| `ChatFiles.swift`, `FileReader.swift` | Files you give the assistant: what it can read, the limits, and reading PDFs, documents and pictures |
 | `AgentToolbox.swift`, `QwenAgent.swift` | Qwen agents: the tools they're given and the rules they keep, and the loop that runs them with Ollama |
 | `Chats.swift` | Your chats with the assistant: several of them, kept between launches |
 | `Usage.swift` | The count of what the notch has used: reading it from Claude Code, totals by day, and the daily cap |

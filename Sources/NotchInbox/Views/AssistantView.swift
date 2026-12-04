@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The assistant: chat with Claude (or Qwen, on this Mac). Expand it for more room.
 struct AssistantView: View {
@@ -7,6 +8,8 @@ struct AssistantView: View {
     @ObservedObject var assistant: Assistant
     let expanded: Bool
     @FocusState private var typing: Bool
+    /// Files are being dragged over the chat.
+    @State private var dropping = false
 
     init(model: NotchModel, assistant: Assistant, expanded: Bool) {
         self.model = model
@@ -123,8 +126,13 @@ struct AssistantView: View {
             if let attachment = assistant.attachment {
                 SelectionChip(attachment: attachment, claude: assistant.engine.isClaude, remove: { assistant.attachment = nil })
             }
+            if !assistant.files.isEmpty || assistant.fileNote != nil {
+                FileChips(assistant: assistant)
+            }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask \(assistant.engine.name) anything…", text: $assistant.draft, axis: .vertical)
+                AttachMenu(model: model, assistant: assistant)
+                TextField(assistant.files.isEmpty ? "Ask \(assistant.engine.name) anything…" : "Ask about \(assistant.files.count == 1 ? "it" : "them"), or just press Return…",
+                          text: $assistant.draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.text)
@@ -157,11 +165,37 @@ struct AssistantView: View {
                 SmallPill(title: "Use Selection", symbol: "text.cursor", action: { model.useSelection() })
                     .help(AssistantView.selectionHelp(app: model.typingTarget, claude: assistant.engine.isClaude))
                 SmallPill(title: "Use Copied", symbol: "doc.on.clipboard", action: { model.useClipboard() })
-                    .help("Attach the text on your clipboard to your next question")
+                    .help("Attach what you've copied (text, a picture, or files copied in Finder) to your next question")
             }
         }
         .padding(.top, 6)
         .onAppear { typing = true }
+        // Drop files anywhere on the chat to give them to the assistant.
+        .onDrop(of: ShelfDrop.types, isTargeted: $dropping) { providers in
+            AssistantDrop.take(providers, into: assistant)
+        }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .foregroundStyle(Theme.text.opacity(0.7))
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.surface.opacity(0.85)))
+                    .overlay(
+                        VStack(spacing: 6) {
+                            Image(systemName: "paperclip")
+                                .font(.system(size: 20, weight: .semibold))
+                            Text("Drop to attach to your question")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(assistant.engine.isClaude ? "Text, PDFs, Word documents and pictures. Sent to Anthropic with your question."
+                                                           : "Text, PDFs, Word documents and pictures. They stay on this Mac.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.tertiary)
+                        }
+                        .foregroundStyle(Theme.text)
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     static func selectionHelp(app: String?, claude: Bool) -> String {
@@ -314,6 +348,114 @@ struct SelectionChip: View {
     }
 }
 
+/// Loads the files from a drop onto the assistant's chat.
+enum AssistantDrop {
+    @discardableResult
+    static func take(_ providers: [NSItemProvider], into assistant: Assistant) -> Bool {
+        let wanted = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !wanted.isEmpty else { return false }
+        var urls: [URL] = []
+        let group = DispatchGroup()
+        let lock = NSLock()
+        for provider in wanted {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url = url, url.isFileURL {
+                    lock.lock()
+                    urls.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            assistant.attach(urls: urls)
+        }
+        return true
+    }
+}
+
+/// The paperclip by the box you type in: choose files, take one from the shelf, or use
+/// what you've copied.
+struct AttachMenu: View {
+    @ObservedObject var model: NotchModel
+    @ObservedObject var assistant: Assistant
+
+    var body: some View {
+        let shelf = AppSettings.shared.showsShelf ? (model.shelfStore?.items ?? []) : []
+        Menu {
+            Button("Choose Files…") { model.chooseFiles() }
+            if !shelf.isEmpty {
+                Section("On the shelf") {
+                    ForEach(shelf.prefix(12)) { item in
+                        Button(item.name) { assistant.attach(urls: [item.url]) }
+                    }
+                }
+            }
+            Button("Use What I Copied") { model.useClipboard() }
+        } label: {
+            Image(systemName: "paperclip")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Theme.raised))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(assistant.engine.isClaude ? "Attach files: text, PDFs, Word documents or pictures (sent to Anthropic with your question)"
+                                        : "Attach files: text, PDFs, Word documents or pictures (they stay on this Mac)")
+    }
+}
+
+/// Files waiting to go with your next question, and why one couldn't be attached.
+struct FileChips: View {
+    @ObservedObject var assistant: Assistant
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !assistant.files.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(assistant.files) { file in
+                            HStack(spacing: 6) {
+                                Image(systemName: file.kind == .picture ? "photo" : "doc.text")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.secondary)
+                                Text(file.summary)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Theme.text2)
+                                    .lineLimit(1)
+                                IconButton(symbol: "xmark", label: "Don't attach it", size: 22, action: { assistant.removeFile(file.id) })
+                            }
+                            .padding(.leading, 10)
+                            .padding(.trailing, 3)
+                            .frame(height: 28)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised))
+                            .help(assistant.engine.isClaude ? "This goes to Anthropic with your next question." : "This goes with your next question, and stays on this Mac.")
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            if let note = assistant.fileNote {
+                HStack(spacing: 7) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.secondary)
+                    Text(note)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    IconButton(symbol: "xmark", label: "Dismiss", size: 22, action: { assistant.fileNote = nil })
+                }
+            }
+        }
+    }
+}
+
 /// How the last go at typing into a document, or reading a selection, went.
 struct TypingNote: View {
     let text: String
@@ -388,6 +530,12 @@ struct ChatBubble: View {
                         Label(attachment.summary, systemImage: "paperclip")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.tertiary)
+                    }
+                    ForEach(message.files) { file in
+                        Label(file.summary, systemImage: file.kind == .picture ? "photo" : "doc.text")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.tertiary)
+                            .lineLimit(1)
                     }
                 }
             }

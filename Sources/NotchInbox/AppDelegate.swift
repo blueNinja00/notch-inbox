@@ -126,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Assistant.shared.context = { [weak self] in
             self?.assistantContext() ?? ""
         }
+        // Files you give the assistant are read on this Mac (PDFs, documents, pictures).
+        Assistant.shared.readFile = FileReader.read
         Assistant.shared.timetableDescription = { [weak self] in
             guard let self = self else { return "" }
             return TimetableAgent.describe(self.timetable.timetable, now: Date())
@@ -453,6 +455,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.onUseClipboard = { [weak model] in
             AppDelegate.useClipboard(for: model)
+        }
+        model.onChooseFiles = { [weak self, weak model] in
+            self?.chooseFilesForAssistant(from: model)
         }
         model.homeMenu = settings.homeMenu
         model.onArrangeHome = { [weak self] menu in
@@ -1204,16 +1209,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Attaches what you've copied to your next question. The clipboard is only read when
-    /// you click the button, and a copy marked private (a password) is left alone.
+    /// Attaches what you've copied to your next question: files copied in Finder, a picture
+    /// (a screenshot copied to the clipboard), or text. The clipboard is only read when you
+    /// click the button, and a copy marked private (a password) is left alone.
     private static func useClipboard(for model: NotchModel?) {
         let pasteboard = NSPasteboard.general
         if ClipList.isPrivate(types: (pasteboard.types ?? []).map { $0.rawValue }) {
             model?.typingNote = DocumentText.privateCopy
+            return
+        }
+        let copiedFiles = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if !copiedFiles.isEmpty {
+            Assistant.shared.attach(urls: copiedFiles)
         } else if let found = DocumentText.selection(pasteboard.string(forType: .string), app: "", source: .clipboard) {
             Assistant.shared.attachment = found
+        } else if let picture = FileReader.copiedPicture(from: pasteboard) {
+            Assistant.shared.attach([picture])
         } else {
             model?.typingNote = DocumentText.nothingCopied
+        }
+    }
+
+    /// The assistant's paperclip: choose files to go with your next question.
+    private func chooseFilesForAssistant(from model: NotchModel?) {
+        // The notch sits above other windows: close it so the chooser isn't under it.
+        for open in models where open.level != .rest {
+            open.close()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            NSApp.activate(ignoringOtherApps: true)
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = true
+            panel.prompt = "Attach"
+            panel.message = Assistant.shared.engine.isClaude
+                ? "Choose files for your next question: text, PDFs, Word documents or pictures. They're sent to Anthropic with it."
+                : "Choose files for your next question: text, PDFs, Word documents or pictures. They stay on this Mac."
+            if panel.runModal() == .OK {
+                Assistant.shared.attach(urls: panel.urls)
+            }
+            // Back to the chat, with the files waiting above the box you type in.
+            (model ?? self?.notchNearPointer())?.openAssistant()
         }
     }
 

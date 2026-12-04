@@ -310,14 +310,56 @@ final class Assistant: ObservableObject {
         return (.ready(name: model), model)
     }
 
+    // MARK: Files with your question
+
+    /// Files waiting to go with your next question.
+    @Published var files: [ChatFile] = []
+    /// Why a file couldn't be attached, until you attach another or send.
+    @Published var fileNote: String?
+    /// Reads a file you attach (set by the app: PDFs, documents and pictures need macOS).
+    var readFile: ((URL) -> Result<ChatFile, ChatFileProblem>)?
+
+    /// Reads files you dropped or chose, off the main thread, and attaches them.
+    func attach(urls: [URL]) {
+        guard !urls.isEmpty, let read = readFile else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let results = urls.map(read)
+            DispatchQueue.main.async { self.attach(results) }
+        }
+    }
+
+    /// Files that have been read: the ones that worked are attached, and the first problem
+    /// is shown.
+    func attach(_ results: [Result<ChatFile, ChatFileProblem>]) {
+        var read: [ChatFile] = []
+        var problems: [String] = []
+        for result in results {
+            switch result {
+            case .success(let file): read.append(file)
+            case .failure(let problem): problems.append(problem.message)
+            }
+        }
+        let added = ChatFiles.adding(read, to: files)
+        files = added.files
+        fileNote = (problems + [added.problem].compactMap { $0 }).first
+    }
+
+    func removeFile(_ id: UUID) {
+        files.removeAll { $0.id == id }
+        fileNote = nil
+    }
+
     // MARK: Chatting
 
     func send(_ typed: String? = nil) {
         let question = (typed ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !isAnswering, status.isReady else { return }
+        guard !question.isEmpty || !files.isEmpty, !isAnswering, status.isReady else { return }
         if typed == nil {
             draft = ""
         }
+        let attachedFiles = files
+        files = []
+        fileNote = nil
 
         let timetable = editsTimetable ? (timetableDescription?() ?? "") : ""
         let planner = editsPlanner ? (plannerDescription?() ?? "") : ""
@@ -335,10 +377,15 @@ final class Assistant: ObservableObject {
         }
         let web = searchesWeb
         // (A report an agent sent back to this chat goes along with the next thing you say.)
-        let asked = attached.map { DocumentText.attached(question, $0) } ?? question
-        let turns = ClaudeStream.turns(from: ChatMessage.history(messages, then: asked))
+        let asked = ChatFiles.sent(attached.map { DocumentText.attached(question, $0) } ?? question, files: attachedFiles, newest: true)
+        var turns = ClaudeStream.turns(from: ChatMessage.history(messages, then: asked))
+        // Pictures go with the question being asked now (and aren't sent again after).
+        let pictures = attachedFiles.compactMap(\.picture)
+        if !pictures.isEmpty, let last = turns.indices.last, turns[last].role == .user {
+            turns[last].pictures = pictures
+        }
 
-        messages.append(Message(role: .user, raw: question, attachment: attached))
+        messages.append(Message(role: .user, raw: question, attachment: attached, files: attachedFiles))
         // Your question is kept straight away; the answer when it's finished.
         remember()
         let answer = Message(role: .assistant, raw: "")
@@ -500,7 +547,10 @@ final class Assistant: ObservableObject {
             return
         }
         // The context goes in with the question, so it never appears on a command line.
-        let prompt = ClaudeStream.codeInput(context: context, turns: turns)
+        // With pictures, the question goes in as a streamed message that can carry them.
+        let pictures = turns.last?.pictures ?? []
+        let text = ClaudeStream.codeInput(context: context, turns: turns)
+        let prompt = pictures.isEmpty ? text : ClaudeStream.codeStreamInput(text: text, pictures: pictures)
 
         var problem: String?
         var streamed = false
@@ -515,8 +565,9 @@ final class Assistant: ObservableObject {
                 problem = nil
                 let system = AssistantPrompt.system(now: Date(), context: "", claude: true, timetable: timetable, planner: planner,
                                                     web: attempt.web, abilities: abilities)
-                let arguments = attempt.compatible ? ClaudeStream.codeArguments(model: model, system: system, compatible: true)
+                let plain = attempt.compatible ? ClaudeStream.codeArguments(model: model, system: system, compatible: true)
                     : ClaudeStream.chiefArguments(model: model, system: system, web: attempt.web)
+                let arguments = pictures.isEmpty ? plain : ClaudeStream.withPictures(plain)
                 let outcome = try await ClaudeCode.run(path: path, arguments: arguments, prompt: prompt) { piece in
                     switch piece {
                     case .text(let text):
@@ -545,7 +596,9 @@ final class Assistant: ObservableObject {
                     continue
                 }
                 if problem == nil && !streamed {
-                    problem = ClaudeStream.codeProblem(outcome.errorOutput)
+                    problem = !pictures.isEmpty && ClaudeStream.isUnknownOption(outcome.errorOutput)
+                        ? "This Claude Code is too old to be shown pictures. Update it (in Terminal: claude update), or ask without the picture."
+                        : ClaudeStream.codeProblem(outcome.errorOutput)
                 }
                 break
             }
@@ -629,7 +682,14 @@ final class Assistant: ObservableObject {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 120
-        let history = [["role": "system", "content": system]] + turns.map { ["role": $0.role.rawValue, "content": $0.text] }
+        let history: [[String: Any]] = [["role": "system", "content": system]] + turns.map { turn -> [String: Any] in
+            var message: [String: Any] = ["role": turn.role.rawValue, "content": turn.text]
+            if !turn.pictures.isEmpty {
+                message["images"] = turn.pictures.map(\.data)
+            }
+            return message
+        }
+        let showsPictures = turns.contains { !$0.pictures.isEmpty }
         let body: [String: Any] = [
             "model": model,
             "messages": history,
@@ -643,13 +703,20 @@ final class Assistant: ObservableObject {
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
-                problem = "Ollama answered \(code). Is \(model) still downloaded?"
+                var said = ""
+                for try await line in bytes.lines {
+                    said += line
+                    if said.count > 4000 { break }
+                }
+                problem = showsPictures && AssistantPrompt.cantSeePictures(said)
+                    ? AssistantPrompt.picturesProblem(model: model)
+                    : "Ollama answered \(code). Is \(model) still downloaded?"
             } else {
                 for try await line in bytes.lines {
                     if Task.isCancelled { break }
                     guard let chunk = AssistantPrompt.chunk(from: line) else { continue }
                     if let error = chunk.error {
-                        problem = error
+                        problem = showsPictures && AssistantPrompt.cantSeePictures(error) ? AssistantPrompt.picturesProblem(model: model) : error
                         break
                     }
                     if let piece = chunk.message?.content, !piece.isEmpty {

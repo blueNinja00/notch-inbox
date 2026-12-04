@@ -133,6 +133,8 @@ struct ChatTurn: Equatable {
 
     let role: Role
     let text: String
+    /// Pictures that go with this turn (only ever the question being asked now).
+    var pictures: [ChatPicture] = []
 }
 
 /// A piece of a streamed answer.
@@ -191,9 +193,33 @@ enum ClaudeStream {
             "max_tokens": maxTokens,
             "system": system,
             "stream": stream,
-            "messages": turns.map { ["role": $0.role.rawValue, "content": $0.text] },
+            "messages": turns.map(apiMessage),
         ]
         return try? JSONSerialization.data(withJSONObject: body)
+    }
+
+    /// One turn for the Messages API: plain text, or the pictures first and then the text
+    /// (the order Claude reads best).
+    static func apiMessage(_ turn: ChatTurn) -> [String: Any] {
+        guard !turn.pictures.isEmpty else { return ["role": turn.role.rawValue, "content": turn.text] }
+        return ["role": turn.role.rawValue, "content": contentBlocks(text: turn.text, pictures: turn.pictures)]
+    }
+
+    static func contentBlocks(text: String, pictures: [ChatPicture]) -> [[String: Any]] {
+        let images: [[String: Any]] = pictures.map { picture in
+            let source: [String: Any] = ["type": "base64", "media_type": picture.mediaType, "data": picture.data]
+            return ["type": "image", "source": source]
+        }
+        return images + [["type": "text", "text": text]]
+    }
+
+    /// The question for Claude Code as one streamed message, so pictures can go with it
+    /// (run with `--input-format stream-json`).
+    static func codeStreamInput(text: String, pictures: [ChatPicture]) -> String {
+        let message: [String: Any] = ["role": "user", "content": contentBlocks(text: text, pictures: pictures)]
+        let line: [String: Any] = ["type": "user", "message": message]
+        guard let data = try? JSONSerialization.data(withJSONObject: line) else { return "" }
+        return String(decoding: data, as: UTF8.self) + "\n"
     }
 
     /// The text of a whole answer that wasn't streamed.
@@ -294,6 +320,12 @@ enum ClaudeStream {
                           "--disable-slash-commands"]
         }
         return arguments
+    }
+
+    /// Arguments for a question that has pictures with it: the question goes in as a
+    /// streamed message (see `codeStreamInput`) instead of plain text.
+    static func withPictures(_ arguments: [String]) -> [String] {
+        arguments + ["--input-format", "stream-json"]
     }
 
     /// The same, able to search the web and read pages before it answers: a few turns, the

@@ -14,19 +14,22 @@ struct ChatMessage: Identifiable, Equatable, Codable {
     var failed = false
     /// Text from one of your documents that went with this question.
     var attachment: DocumentSelection?
+    /// Files that went with this question (pictures without their pixels: see ChatFile).
+    var files: [ChatFile] = []
     /// The agent whose report this is, when the app put it in the chat as the agent finished.
     var report: UUID?
 
-    init(role: Role, raw: String, failed: Bool = false, attachment: DocumentSelection? = nil, report: UUID? = nil) {
+    init(role: Role, raw: String, failed: Bool = false, attachment: DocumentSelection? = nil, files: [ChatFile] = [], report: UUID? = nil) {
         self.role = role
         self.raw = raw
         self.failed = failed
         self.attachment = attachment
+        self.files = files.map(\.forChat)
         self.report = report
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, role, raw, failed, attachment, report
+        case id, role, raw, failed, attachment, files, report
     }
 
     init(from decoder: Decoder) throws {
@@ -36,7 +39,23 @@ struct ChatMessage: Identifiable, Equatable, Codable {
         raw = try values.decodeIfPresent(String.self, forKey: .raw) ?? ""
         failed = try values.decodeIfPresent(Bool.self, forKey: .failed) ?? false
         attachment = try? values.decodeIfPresent(DocumentSelection.self, forKey: .attachment)
+        files = ((try? values.decodeIfPresent([ChatFile].self, forKey: .files)) ?? []).map(\.forChat)
         report = try? values.decodeIfPresent(UUID.self, forKey: .report)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(role, forKey: .role)
+        try values.encode(raw, forKey: .raw)
+        if failed {
+            try values.encode(failed, forKey: .failed)
+        }
+        try values.encodeIfPresent(attachment, forKey: .attachment)
+        if !files.isEmpty {
+            try values.encode(files.map(\.forChat), forKey: .files)
+        }
+        try values.encodeIfPresent(report, forKey: .report)
     }
 
     /// Without reasoning or a block asking for a change (the app makes those).
@@ -44,9 +63,10 @@ struct ChatMessage: Identifiable, Equatable, Codable {
         role == .assistant ? AgentBlock.hidden(AssistantPrompt.withoutThinking(raw)) : raw
     }
 
-    /// What the assistant is sent: your question, with any text you attached.
+    /// What the assistant is sent: your question, with any text and files you attached.
+    /// (On an earlier question, a picture is only named: it isn't sent again.)
     var sent: String {
-        attachment.map { DocumentText.attached(text, $0) } ?? text
+        ChatFiles.sent(attachment.map { DocumentText.attached(text, $0) } ?? text, files: files, newest: false)
     }
 
     /// A chat as the assistant is sent it, ending with the question being asked now. An
@@ -115,9 +135,10 @@ struct Chat: Identifiable, Equatable, Codable {
     var name: String {
         let own = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !own.isEmpty { return own }
-        guard let first = messages.first(where: { $0.role == .user })?.raw else { return "New chat" }
-        let line = AgentStream.shorten(first, to: 44)
-        return line.isEmpty ? "New chat" : line
+        guard let first = messages.first(where: { $0.role == .user }) else { return "New chat" }
+        let line = AgentStream.shorten(first.raw, to: 44)
+        // Files sent without a question: named after the first file.
+        return line.isEmpty ? (first.files.first.map { AgentStream.shorten($0.name, to: 44) } ?? "New chat") : line
     }
 
     /// The start of the latest answer, for under its name.

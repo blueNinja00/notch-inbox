@@ -159,7 +159,7 @@ enum DocumentText {
         "Nothing is selected in \(app.isEmpty ? "the app you were in" : app), or it wouldn't say. Copy it (⌘C) and click Use Copied."
     }
 
-    static let nothingCopied = "There's no text on your clipboard. Copy some (⌘C) and try again."
+    static let nothingCopied = "There's nothing on your clipboard to attach. Copy some text, a picture or files (⌘C) and try again."
     static let privateCopy = "What's on your clipboard is marked private (a password, perhaps), so it's been left alone."
 
     /// What the chat says after trying to type into a document.

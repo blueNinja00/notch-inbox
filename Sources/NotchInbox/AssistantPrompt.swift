@@ -30,6 +30,16 @@ enum AssistantPrompt {
     }
 
     /// Which model to download for this Mac's memory (in bytes).
+    /// Whether Ollama's complaint is that the model can't take pictures.
+    static func cantSeePictures(_ said: String) -> Bool {
+        let lower = said.lowercased()
+        return lower.contains("image") || lower.contains("vision") || lower.contains("multimodal")
+    }
+
+    static func picturesProblem(model: String) -> String {
+        "\(model) can't see pictures. Ask about the picture with Claude (Settings → Assistant), or use a Qwen that can, such as qwen3-vl (in Terminal: ollama pull qwen3-vl)."
+    }
+
     static func suggestedModel(memory: UInt64) -> String {
         let gigabytes = Double(memory) / 1_073_741_824
         if gigabytes >= 32 { return "qwen3.6:35b-a3b" }

@@ -1806,6 +1806,8 @@ final class NotchModel: ObservableObject {
     var onTypeIntoDocument: ((String) -> Void)?
     var onUseSelection: (() -> Void)?
     var onUseClipboard: (() -> Void)?
+    /// Set by the app: opens the file chooser for files to give the assistant.
+    var onChooseFiles: (() -> Void)?
 
     /// Types an answer into the document you were in, as plain text.
     func typeIntoDocument(_ answer: String) {
@@ -1823,6 +1825,11 @@ final class NotchModel: ObservableObject {
     func useClipboard() {
         typingNote = nil
         onUseClipboard?()
+    }
+
+    func chooseFiles() {
+        typingNote = nil
+        onChooseFiles?()
     }
 
     func account(_ id: String) -> MailAccount? {
